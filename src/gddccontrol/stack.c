@@ -254,7 +254,12 @@ static void get_value_and_max(struct control_db *control, unsigned short *curren
 	if (control->type == command)
 		return;
 
-	int result = ddcci_readctrl(mon, control->address, currentValue, currentMaximum);
+	int retry, result = -1;
+	for (retry = RETRYS; retry; retry--) {
+		result = ddcci_readctrl(mon, control->address, currentValue, currentMaximum);
+		if (result >= 0)
+			break;
+	}
 	if(result < 0)
 	{
 		GtkWidget* dialog = gtk_message_dialog_new(
