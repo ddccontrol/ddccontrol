@@ -71,6 +71,7 @@ target/
 /src/ddcpci/ddcpci
 /src/gddccontrol/gddccontrol
 /src/gddccontrol/test-suite.log
+/src/gddccontrol/tests/test_control_read
 /src/gddccontrol/tests/*.log
 /src/gddccontrol/tests/*.trs
 
