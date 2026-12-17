@@ -134,6 +134,44 @@ static void test_open_failure_returns_error(void)
 	g_assert_cmpstr(captured_error, ==, DC_BUS_ERROR_OPEN_FAILED);
 }
 
+static int read_calls, read_failures;
+
+static int test_readctrl(struct monitor *mon, unsigned char control,
+                         unsigned short *current, unsigned short *maximum)
+{
+	g_assert(mon == open_monitors);
+	g_assert_cmphex(control, ==, 0x10);
+	if (++read_calls <= read_failures)
+		return -1;
+	*current = 25;
+	*maximum = 50;
+	return 1;
+}
+
+static void test_get_control_retries(void)
+{
+	static const struct monitor_vtable ops = { .readctrl = test_readctrl };
+
+	prepare_monitor(NULL, 0);
+	monitor_open[0] = TRUE;
+	open_monitors[0].__vtable = &ops;
+	for (read_failures = 0; read_failures <= 3; read_failures++) {
+		gint result;
+		guint16 current, maximum;
+		gboolean success = read_failures < 3;
+
+		read_calls = 0;
+		g_assert(handle_get_control(NULL, NULL, TEST_DEVICE, 0x10));
+		g_assert_cmpint(read_calls, ==, success ? read_failures + 1 : 3);
+		g_assert(captured_error == NULL);
+		g_variant_get(captured_reply, "(iqq)", &result, &current, &maximum);
+		g_assert_cmpint(result, ==, success ? 1 : -1);
+		g_assert_cmpuint(current, ==, success ? 25 : 0);
+		g_assert_cmpuint(maximum, ==, success ? 50 : 0);
+		g_clear_pointer(&captured_reply, g_variant_unref);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	/* g_test_init makes GLib criticals fatal, catching invalid string arguments. */
@@ -142,5 +180,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/daemon/open-monitor/valid-caps", test_open_preserves_caps);
 	g_test_add_func("/daemon/open-monitor/empty-caps", test_open_with_empty_caps);
 	g_test_add_func("/daemon/open-monitor/open-failure", test_open_failure_returns_error);
+	g_test_add_func("/daemon/get-control/retries", test_get_control_retries);
 	return g_test_run();
 }
