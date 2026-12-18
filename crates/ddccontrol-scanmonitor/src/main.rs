@@ -260,12 +260,6 @@ fn run(args: Args) -> Result<(), String> {
         result
     });
     eprintln!();
-    if readings.is_empty() {
-        return Err(
-            "no readable controls found; no XML written. Check that DDC/CI is enabled and retry"
-                .into(),
-        );
-    }
     let scan = xml::Scan {
         pnp_id: opened.pnp_id,
         name: opened
@@ -276,7 +270,7 @@ fn run(args: Args) -> Result<(), String> {
         caps_error,
         readings,
     };
-    let document = xml::generate(&scan, &options);
+    let document = xml::generate(&scan, &options)?;
     write_new(&output, &document)?;
     println!(
         "Created {} for {} ({}).",
@@ -284,7 +278,11 @@ fn run(args: Args) -> Result<(), String> {
         scan.name,
         scan.pnp_id
     );
-    println!("Review the XML comments and test the enabled controls.");
+    if scan.readings.is_empty() {
+        eprintln!("No readable controls found. Saved capabilities only. No controls are enabled.");
+    } else {
+        println!("Review the XML comments and test the enabled controls.");
+    }
     println!("Preview with DDCCONTROL_NO_DAEMON=1 gddccontrol --monitor-file FILE");
     println!(
         "or DDCCONTROL_NO_DAEMON=1 ddccontrol --monitor-file FILE (requires I2C permissions)."

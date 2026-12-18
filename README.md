@@ -130,7 +130,9 @@ from 0x00 through 0xFF. This can take several minutes; individual reads may fail
 without stopping the scan. It writes a
 database XML file named after the monitor's PnP ID, for example `DEL1234.xml`, in
 the current directory. Existing files are never overwritten. The scanner does
-not change control values.
+not change control values. If no control can be read, the scanner still saves
+any nonempty capabilities response with all controls disabled. If neither
+readings nor capabilities bytes are available, it exits without writing a file.
 
 The generated XML enables known controls whose values could be read and leaves
 uncertain controls commented out, with notes to help you test them. It uses the

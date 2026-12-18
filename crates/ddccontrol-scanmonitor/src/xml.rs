@@ -47,7 +47,14 @@ pub fn index_options(database: &OptionsDb) -> Result<Options<'_>, String> {
 }
 
 /// Generate a UTF-8 XML profile using the already parsed database vocabulary.
-pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
+pub fn generate(scan: &Scan, options: &Options<'_>) -> Result<String, String> {
+    if scan.readings.is_empty() && scan.raw_caps.as_deref().unwrap_or_default().is_empty() {
+        return Err(
+            "no readable controls or capabilities found. No XML written. Check that DDC/CI is enabled and retry"
+                .into(),
+        );
+    }
+
     let codes: BTreeSet<u8> = scan
         .caps
         .vcp_codes()
@@ -193,7 +200,13 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
     }
     xml.push_str("\t</controls>\n");
     std::mem::swap(&mut xml, &mut controls);
-    if !active.is_empty() {
+    if active.is_empty() {
+        comment(
+            &mut xml,
+            "\t",
+            r#"No controls enabled. To enable the first verified control, insert a caps element here using its address, e.g. <caps add="(vcp(10))"/> for 0x10."#,
+        );
+    } else {
         writeln!(
             xml,
             "\t<caps add=\"{}\"/>",
@@ -203,7 +216,7 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
     }
     xml.push_str(&controls);
     xml.push_str("\t<include file=\"VESA\"/>\n</monitor>\n");
-    xml
+    Ok(xml)
 }
 
 fn matching_values<'a>(
@@ -376,7 +389,7 @@ mod tests {
 
     fn generate(scan: &Scan, xml: &str) -> Result<String, String> {
         let database = ddccontrol_db::options::parse(xml)?;
-        Ok(super::generate(scan, &index_options(&database)?))
+        super::generate(scan, &index_options(&database)?)
     }
 
     fn candidate_codes(xml: &str) -> Result<Vec<u8>, String> {
@@ -545,7 +558,23 @@ mod tests {
     }
 
     #[test]
-    fn candidate_can_be_enabled_by_removing_only_its_comment_wrapper() {
+    fn candidate_requires_both_uncommenting_and_adding_its_address() {
+        fn enabled_controls(xml: &str) -> Vec<(String, u8)> {
+            let mut caps = Caps::parse("(vcp(10 1c))").unwrap();
+            for node in Document::parse(xml).unwrap().root_element().children() {
+                if let Some(remove) = node.attribute("remove") {
+                    caps.apply_remove(remove).unwrap();
+                }
+                if let Some(add) = node.attribute("add") {
+                    caps.apply_add(add).unwrap();
+                }
+            }
+            active_controls(xml)
+                .into_iter()
+                .filter(|(_, code)| caps.is_supported(*code))
+                .collect()
+        }
+
         let xml = generate(&scan("(vcp(10 1c))", &[0x10, 0x1c]), OPTIONS).unwrap();
         let document = Document::parse(&xml).unwrap();
         let candidate = document
@@ -554,6 +583,14 @@ mod tests {
             .unwrap();
         let mut edited = xml.clone();
         edited.replace_range(candidate.range(), candidate.text().unwrap());
+        assert_eq!(
+            enabled_controls(&edited),
+            [("brightness".to_string(), 0x10)]
+        );
+        let edited = edited.replace(
+            r#"<caps add="(vcp(10))"/>"#,
+            r#"<caps add="(vcp(10 1C))"/>"#,
+        );
         let edited_document = Document::parse(&edited).unwrap();
         let controls = edited_document
             .descendants()
@@ -564,7 +601,7 @@ mod tests {
             .filter(|node| node.is_text())
             .all(|node| node.text().unwrap().trim().is_empty()));
         assert_eq!(
-            active_controls(&edited),
+            enabled_controls(&edited),
             [("brightness".to_string(), 0x10), ("hue".to_string(), 0x1c)]
         );
     }
@@ -639,13 +676,29 @@ mod tests {
     }
 
     #[test]
-    fn empty_scan_still_generates_a_loadable_document() {
-        let xml = generate(&scan("", &[]), OPTIONS).unwrap();
-        let document = Document::parse(&xml).unwrap();
-        assert!(document
-            .root_element()
-            .children()
-            .any(|node| node.has_tag_name("controls")));
+    fn capabilities_without_readings_preserve_observations_but_enable_nothing() {
+        let xml = generate(&scan("(vcp(10))", &[]), OPTIONS).unwrap();
+        assert!(xml.contains("Raw capabilities bytes (hex): 287663702831302929"));
+        assert!(xml.contains("VCP 0x10: advertised, but no successful read"));
+        assert!(active_controls(&xml).is_empty());
+        assert!(!Document::parse(&xml)
+            .unwrap()
+            .descendants()
+            .any(|n| n.has_tag_name("caps") && n.has_attribute("add")));
+    }
+
+    #[test]
+    fn malformed_bytes_alone_are_preserved_but_empty_scans_fail() {
+        let mut scan = scan("", &[]);
+        assert!(generate(&scan, OPTIONS).is_err());
+        scan.raw_caps = None;
+        assert!(generate(&scan, OPTIONS).is_err());
+        scan.raw_caps = Some(vec![0xff]);
+        scan.caps_error = Some("not UTF-8".into());
+        let xml = generate(&scan, OPTIONS).unwrap();
+        assert!(xml.contains("Raw capabilities bytes (hex): FF"));
+        assert!(xml.contains("Capabilities not UTF-8"));
+        assert!(active_controls(&xml).is_empty());
     }
 
     #[test]
