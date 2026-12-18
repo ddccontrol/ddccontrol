@@ -11,6 +11,8 @@
 /* Drive ddcci_readctrl through its monitor interface without a display or bus. */
 struct mock_monitor {
 	struct monitor mon;
+	unsigned char address;
+	unsigned short reading;
 	int reads;
 	int failures;
 	int reply;
@@ -21,10 +23,10 @@ static int mock_read(struct monitor *mon, unsigned char address,
 {
 	struct mock_monitor *mock = (struct mock_monitor *)mon;
 
-	g_assert_cmphex(address, ==, 0x10);
+	g_assert_cmphex(address, ==, mock->address);
 	mock->reads++;
 	/* Even a failed request can write output arguments. */
-	*current = 0x1234;
+	*current = mock->reading;
 	*maximum = 0xabcd;
 	return mock->reads <= mock->failures ? -1 : mock->reply;
 }
@@ -34,7 +36,8 @@ static void check_read(enum control_type type, gboolean via_daemon, int failures
 {
 	static const struct monitor_vtable ops = { .readctrl = mock_read };
 	struct mock_monitor mock = {
-		.mon.__vtable = &ops, .failures = failures, .reply = reply
+		.mon.__vtable = &ops, .address = 0x10, .reading = 0x1234,
+		.failures = failures, .reply = reply
 	};
 	struct control_db control = { .address = 0x10, .type = type };
 	unsigned short current = 25, maximum = 50;
@@ -52,6 +55,29 @@ static void test_direct_reads(void)
 		check_read(value, FALSE, failures, 1, failures + 1, 1);
 	check_read(value, FALSE, 5, 1, 5, -1);
 	check_read(list, FALSE, 1, 1, 2, 1);
+}
+
+static void test_picture_mode_refresh(void)
+{
+	/* The BenQ BL2420PT encodes its Low Blue Light level in the high byte.
+	 * A refresh after a mode change can encounter a burst of invalid replies. */
+	static const struct monitor_vtable ops = { .readctrl = mock_read };
+	struct mock_monitor mock = {
+		.mon.__vtable = &ops, .address = 0xdc, .reading = 0x0413,
+		.failures = 6, .reply = 1
+	};
+	struct control_db mode = { .address = 0xdc, .type = list, .refresh = all };
+	unsigned short current = 0x0113, maximum = 0;
+
+	g_assert_cmpint(read_control(&mock.mon, &mode, FALSE, &current, &maximum), ==, -1);
+	g_assert_cmpint(mock.reads, ==, 5);
+	g_assert_cmphex(current, ==, 0x0113);
+	g_assert_cmpuint(maximum, ==, 0);
+
+	/* A later refresh gets a fresh retry budget. */
+	g_assert_cmpint(read_control(&mock.mon, &mode, FALSE, &current, &maximum), ==, 1);
+	g_assert_cmpint(mock.reads, ==, 7);
+	g_assert_cmphex(current, ==, 0x0413);
 }
 
 static void test_daemon_reads(void)
@@ -73,6 +99,7 @@ int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/gui/read-control/direct", test_direct_reads);
+	g_test_add_func("/gui/read-control/picture-mode-refresh", test_picture_mode_refresh);
 	g_test_add_func("/gui/read-control/daemon", test_daemon_reads);
 	g_test_add_func("/gui/read-control/unsupported-and-commands", test_unsupported_and_commands);
 	return g_test_run();
