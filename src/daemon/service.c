@@ -348,7 +348,7 @@ static gboolean handle_get_control(DDCControl *skeleton, GDBusMethodInvocation *
 {
 
 	int ret;
-	unsigned short value, maximum;
+	unsigned short value = 0, maximum = 0;
 	int retry, result;
 	struct monitor *mon;
 
@@ -377,7 +377,6 @@ static gboolean handle_get_control(DDCControl *skeleton, GDBusMethodInvocation *
 		if (result >= 0)
 			break;
 	}
-
 
 	ddccontrol_complete_get_control(skeleton, invocation, result, value, maximum);
 	return TRUE;

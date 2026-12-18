@@ -30,14 +30,13 @@
 #include <math.h>
 
 #include "gui.h"
+#include "control_read.h"
 #include "internal.h"
 #include "monitor_db_internal.h"
 
 #include "daemon/dbus_client.h"
 	
 #define GTK_FILL_EXPAND (GtkAttachOptions)(GTK_FILL|GTK_EXPAND)
-
-#define RETRYS 5 // number of read retrys
 
 enum
 {
@@ -249,14 +248,11 @@ static void write_dbctrl(struct control_db *control, unsigned short nval) {
 	ddcci_writectrl(mon, control->address, nval, control->delay);
 }
 	
-static void get_value_and_max(struct control_db *control, unsigned short *currentValue, unsigned short *currentMaximum)
+static gboolean get_value_and_max(struct control_db *control, unsigned short *currentValue, unsigned short *currentMaximum)
 {
-	if (control->type == command)
-		return;
+	int result = read_control(mon, control, ddccontrol_proxy != NULL, currentValue, currentMaximum);
 
-	int result = ddcci_readctrl(mon, control->address, currentValue, currentMaximum);
-	if(result < 0)
-	{
+	if (result < 0) {
 		GtkWidget* dialog = gtk_message_dialog_new(
 				GTK_WINDOW(main_app_window),
 				GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -266,6 +262,7 @@ static void get_value_and_max(struct control_db *control, unsigned short *curren
 		gtk_dialog_run (GTK_DIALOG (dialog));
 		gtk_widget_destroy (dialog);
 	}
+	return result > 0;
 }
 
 short get_control_max(struct control_db *control) {
@@ -274,6 +271,8 @@ short get_control_max(struct control_db *control) {
 	while (list) {
 		struct control_db *control_db = (struct control_db*)g_object_get_data(G_OBJECT(list->data), "ddc_control");
 		if (control == control_db) {
+			if (!g_object_get_data(G_OBJECT(list->data), "ddc_has_range"))
+				return 0;
 			return (short)(long)g_object_get_data(G_OBJECT(list->data), "ddc_max");
 		}
 		list = g_slist_next(list);
@@ -296,8 +295,6 @@ void refresh_all_controls(GtkWidget *widget, gpointer data)
 	int current = 0;
 	int count = g_slist_length(all_controls);
 	GSList* list = all_controls;
-	unsigned short currentValue = 1;
-	unsigned short currentMaximum = 1;
 	
 	gchar* tmp = g_strdup_printf(_("Refreshing controls values (%d%%)..."), (current*100)/count);
 	set_message(tmp);
@@ -307,8 +304,15 @@ void refresh_all_controls(GtkWidget *widget, gpointer data)
 	while (list) {
 		struct control_db *control = (struct control_db*)g_object_get_data(G_OBJECT(list->data), "ddc_control");
 		if (control) {
-			if (control->type != command) {
-				get_value_and_max(control, &currentValue, &currentMaximum);
+			unsigned short currentValue, currentMaximum;
+			if (get_value_and_max(control, &currentValue, &currentMaximum)) {
+				/* The first good read supplies the reset value after a failed load. */
+				GtkWidget *pending = g_object_get_data(G_OBJECT(list->data), "ddc_pending_read");
+				if (pending && (control->type != value || currentMaximum > 0)) {
+					g_object_set_data(G_OBJECT(list->data), "ddc_default", GUINT_TO_POINTER(currentValue));
+					g_object_set_data(G_OBJECT(list->data), "ddc_pending_read", NULL);
+					gtk_widget_set_sensitive(pending, TRUE);
+				}
 				if (control->type == value)
 					update_value_control_range(list->data, currentMaximum);
 				change_control_value(list->data, (gpointer)(long)currentValue);
@@ -619,10 +623,9 @@ int get_profile_checked_controls(unsigned char* controls) {
 
 static GtkWidget* createControlWidgets(struct control_db *control)
 {
-	unsigned short currentDefault = 1;
-	unsigned short currentMaximum = 1;
-	if (control->type != command)
-		get_value_and_max(control,&currentDefault,&currentMaximum);
+	unsigned short currentDefault = 0;
+	unsigned short currentMaximum = 0;
+	gboolean have_reading = get_value_and_max(control, &currentDefault, &currentMaximum);
 	
 	GtkWidget* outerBox = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
 	GtkWidget* controlWithUndo = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
@@ -668,7 +671,8 @@ static GtkWidget* createControlWidgets(struct control_db *control)
 				gchar *value_description = g_strdup_printf(_("Value for %s"), control_name);
 
 				if (!has_control_range) {
-					g_warning(_("Control %s reports a zero maximum value."), control->name);
+					if (have_reading)
+						g_warning(_("Control %s reports a zero maximum value."), control->name);
 					controlValue = 0;
 				}
 				else if (controlValue > controlMaximum) {
@@ -765,6 +769,10 @@ static GtkWidget* createControlWidgets(struct control_db *control)
 	
 	all_controls = g_slist_append(all_controls,widget);
 	g_object_set_data(G_OBJECT(widget), "ddc_control", control);
+	if (control->type != command && !have_reading) {
+		gtk_widget_set_sensitive(outerBox, FALSE);
+		g_object_set_data(G_OBJECT(widget), "ddc_pending_read", outerBox);
+	}
 	/*g_print("%i - %i\n",all_controls,g_slist_length(all_controls));*/
 	gtk_widget_show(widget);
 	if (displayWidget == NULL)
