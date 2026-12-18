@@ -14,6 +14,8 @@ pub struct Scan {
     pub pnp_id: String,
     pub name: String,
     pub caps: Caps,
+    pub raw_caps: Option<Vec<u8>>,
+    pub caps_error: Option<String>,
     pub readings: BTreeMap<u8, Reading>,
 }
 
@@ -45,7 +47,14 @@ pub fn index_options(database: &OptionsDb) -> Result<Options<'_>, String> {
 }
 
 /// Generate a UTF-8 XML profile using the already parsed database vocabulary.
-pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
+pub fn generate(scan: &Scan, options: &Options<'_>) -> Result<String, String> {
+    if scan.readings.is_empty() && scan.raw_caps.as_deref().unwrap_or_default().is_empty() {
+        return Err(
+            "no readable controls or capabilities found. No XML written. Check that DDC/CI is enabled and retry"
+                .into(),
+        );
+    }
+
     let codes: BTreeSet<u8> = scan
         .caps
         .vcp_codes()
@@ -62,7 +71,8 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
              Active controls have readable, unambiguous database mappings.\n\
              Review and test them on the monitor before submitting this file.\n\
              To enable a candidate, verify its meaning and values, then remove\n\
-             its surrounding XML comment. Keep only one control per address.\n\
+             its surrounding XML comment and add its address to caps add.\n\
+             Keep only one control per address.\n\
              Change init to samsung only if the monitor requires Samsung initialization.",
             scan.pnp_id, scan.pnp_id
         ),
@@ -77,12 +87,33 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
         })
     )
     .unwrap();
-    if !codes.is_empty() {
-        // Keep readable controls available even if firmware omits them from caps.
-        // Retaining the advertised codes also makes commented candidates editable.
-        let caps = normalized_caps(scan, &codes);
-        writeln!(xml, "\t<caps add=\"{}\"/>", attribute(&caps)).unwrap();
+    if let Some(raw) = &scan.raw_caps {
+        // Hex is reversible for arbitrary bytes, XML characters, comment delimiters,
+        // newlines and non-UTF-8 data, without relying on XML normalization.
+        comment(
+            &mut xml,
+            "\t",
+            &format!(
+                "Raw capabilities bytes (hex): {}",
+                raw.iter().map(|b| format!("{b:02X}")).collect::<String>()
+            ),
+        );
     }
+    if let Some(error) = &scan.caps_error {
+        comment(&mut xml, "\t", &format!("Capabilities {error}"));
+    }
+    // Start from an empty capability set even when the live monitor advertises
+    // additional addresses. Only locally enabled controls are added back.
+    let all: BTreeSet<u8> = (u8::MIN..=u8::MAX).collect();
+    writeln!(
+        xml,
+        "\t<caps remove=\"{}\"/>",
+        attribute(&normalized_caps(scan, &all, false))
+    )
+    .unwrap();
+    let mut active = BTreeSet::new();
+    let mut controls = String::new();
+    std::mem::swap(&mut xml, &mut controls);
     xml.push_str("\t<controls>\n");
     for code in codes {
         let reading = scan.readings.get(&code);
@@ -95,7 +126,6 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
                 reading.current, reading.maximum
             )
             .unwrap(),
-            None if code >= 0xe0 => observation.push_str(": advertised; vendor address not probed"),
             None => observation.push_str(": advertised, but no successful read"),
         }
         if let Some(values) = advertised {
@@ -138,6 +168,7 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
                 reasons.push("the reported range does not establish an adjustable scalar");
             }
             if candidate.control_type == ControlType::List {
+                reasons.push("enum meanings require verification on this monitor");
                 if values.is_empty() {
                     reasons.push("no confirmed enum mappings; add verified value IDs and numbers");
                 } else if ambiguous_values(&values) {
@@ -146,6 +177,7 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
             }
             let control = control_xml(candidate, code, &values);
             if reasons.is_empty() {
+                active.insert(code);
                 comment(&mut xml, "\t\t", &candidate.name);
                 xml.push_str(&control);
             } else {
@@ -166,8 +198,25 @@ pub fn generate(scan: &Scan, options: &Options<'_>) -> String {
             }
         }
     }
-    xml.push_str("\t</controls>\n</monitor>\n");
-    xml
+    xml.push_str("\t</controls>\n");
+    std::mem::swap(&mut xml, &mut controls);
+    if active.is_empty() {
+        comment(
+            &mut xml,
+            "\t",
+            r#"No controls enabled. To enable the first verified control, insert a caps element here using its address, e.g. <caps add="(vcp(10))"/> for 0x10."#,
+        );
+    } else {
+        writeln!(
+            xml,
+            "\t<caps add=\"{}\"/>",
+            attribute(&normalized_caps(scan, &active, true))
+        )
+        .unwrap();
+    }
+    xml.push_str(&controls);
+    xml.push_str("\t<include file=\"VESA\"/>\n</monitor>\n");
+    Ok(xml)
 }
 
 fn matching_values<'a>(
@@ -259,9 +308,13 @@ fn control_xml(control: &OptionControl, code: u8, values: &[(&str, u16)]) -> Str
     xml
 }
 
-fn normalized_caps(scan: &Scan, codes: &BTreeSet<u8>) -> String {
+fn normalized_caps(scan: &Scan, codes: &BTreeSet<u8>, add: bool) -> String {
     let mut output = String::from("(");
-    match scan.caps.monitor_type() {
+    match if add {
+        scan.caps.monitor_type()
+    } else {
+        MonitorType::Unknown
+    } {
         MonitorType::Lcd => output.push_str("type(lcd)"),
         MonitorType::Crt => output.push_str("type(crt)"),
         MonitorType::Unknown => {}
@@ -272,7 +325,10 @@ fn normalized_caps(scan: &Scan, codes: &BTreeSet<u8>) -> String {
             output.push(' ');
         }
         write!(output, "{code:02X}").unwrap();
-        if let Some(values) = scan.caps.vcp(*code).and_then(|entry| entry.values()) {
+        if let Some(values) = add
+            .then(|| scan.caps.vcp(*code).and_then(|entry| entry.values()))
+            .flatten()
+        {
             output.push('(');
             for (index, value) in values.iter().enumerate() {
                 if index > 0 {
@@ -333,7 +389,7 @@ mod tests {
 
     fn generate(scan: &Scan, xml: &str) -> Result<String, String> {
         let database = ddccontrol_db::options::parse(xml)?;
-        Ok(super::generate(scan, &index_options(&database)?))
+        super::generate(scan, &index_options(&database)?)
     }
 
     fn candidate_codes(xml: &str) -> Result<Vec<u8>, String> {
@@ -348,6 +404,8 @@ mod tests {
             pnp_id: "ABC1234".to_string(),
             name: "Example monitor".to_string(),
             caps: Caps::parse(caps).unwrap(),
+            raw_caps: Some(caps.as_bytes().to_vec()),
+            caps_error: None,
             readings: codes
                 .iter()
                 .map(|code| {
@@ -378,6 +436,56 @@ mod tests {
     }
 
     #[test]
+    fn raw_bytes_and_failed_caps_are_preserved_safely() {
+        let mut scan = scan("(vcp(10 FF(01 02)))", &[0x10, 0xe2]);
+        let raw = b"--><&\r\n\0\xff".to_vec();
+        scan.raw_caps = Some(raw.clone());
+        scan.caps_error = Some("parse failed: bad -- text".into());
+        let xml = generate(&scan, OPTIONS).unwrap();
+        let doc = Document::parse(&xml).unwrap();
+        let raw_comment = doc
+            .descendants()
+            .find(|n| n.is_comment() && n.text().unwrap().contains("Raw capabilities bytes (hex):"))
+            .unwrap()
+            .text()
+            .unwrap();
+        let hex = raw_comment.split("hex): ").nth(1).unwrap().trim();
+        let decoded: Vec<u8> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(decoded, raw);
+        assert!(xml.contains("VCP 0xE2: current=50, maximum=100"));
+        assert!(xml.contains(
+            "VCP 0xFF: advertised, but no successful read; advertised values: 0x01 0x02"
+        ));
+        assert!(xml.contains("parse failed"));
+        let remove = doc
+            .descendants()
+            .find(|n| n.has_tag_name("caps") && n.attribute("remove").is_some())
+            .unwrap();
+        assert_eq!(
+            Caps::parse(remove.attribute("remove").unwrap())
+                .unwrap()
+                .vcp_codes()
+                .count(),
+            256
+        );
+        let add = doc
+            .descendants()
+            .find(|n| n.has_tag_name("caps") && n.attribute("add").is_some())
+            .unwrap();
+        assert_eq!(
+            Caps::parse(add.attribute("add").unwrap())
+                .unwrap()
+                .vcp_codes()
+                .collect::<Vec<_>>(),
+            [0x10]
+        );
+    }
+
+    #[test]
     fn only_readable_unambiguous_controls_are_enabled() {
         let scan = scan(
             "(type(lcd)vcp(04 10 12 14(05) 1c e1 ff))",
@@ -394,7 +502,7 @@ mod tests {
         assert!(xml.contains("manufacturer-specific address"));
         assert!(xml.contains("commands require manual verification"));
         assert!(xml.contains("Unknown control: options.xml has no address mapping"));
-        assert!(!xml.contains("<include"));
+        assert!(xml.contains("<include file=\"VESA\"/>"));
     }
 
     #[test]
@@ -402,7 +510,15 @@ mod tests {
         let scan = scan("(vcp(60(11 0f 99)))", &[0x60]);
         let xml = generate(&scan, OPTIONS).unwrap();
         let document = Document::parse(&xml).unwrap();
-        let values: Vec<_> = document
+        let candidate = document
+            .descendants()
+            .find(|node| {
+                node.is_comment() && node.text().unwrap().contains("<control id=\"input\"")
+            })
+            .unwrap();
+        let candidate_doc = format!("<root>{}</root>", candidate.text().unwrap());
+        let candidate_doc = Document::parse(&candidate_doc).unwrap();
+        let values: Vec<_> = candidate_doc
             .descendants()
             .filter(|node| node.has_tag_name("value"))
             .map(|node| {
@@ -413,6 +529,7 @@ mod tests {
             })
             .collect();
         assert_eq!(values, vec![("hdmi", "0x11"), ("dp", "0x0F")]);
+        assert!(active_controls(&xml).is_empty());
         assert!(xml.contains("without a database mapping: 0x99"));
         assert!(!xml.contains("id=\"dvi\""));
     }
@@ -441,7 +558,23 @@ mod tests {
     }
 
     #[test]
-    fn candidate_can_be_enabled_by_removing_only_its_comment_wrapper() {
+    fn candidate_requires_both_uncommenting_and_adding_its_address() {
+        fn enabled_controls(xml: &str) -> Vec<(String, u8)> {
+            let mut caps = Caps::parse("(vcp(10 1c))").unwrap();
+            for node in Document::parse(xml).unwrap().root_element().children() {
+                if let Some(remove) = node.attribute("remove") {
+                    caps.apply_remove(remove).unwrap();
+                }
+                if let Some(add) = node.attribute("add") {
+                    caps.apply_add(add).unwrap();
+                }
+            }
+            active_controls(xml)
+                .into_iter()
+                .filter(|(_, code)| caps.is_supported(*code))
+                .collect()
+        }
+
         let xml = generate(&scan("(vcp(10 1c))", &[0x10, 0x1c]), OPTIONS).unwrap();
         let document = Document::parse(&xml).unwrap();
         let candidate = document
@@ -450,6 +583,14 @@ mod tests {
             .unwrap();
         let mut edited = xml.clone();
         edited.replace_range(candidate.range(), candidate.text().unwrap());
+        assert_eq!(
+            enabled_controls(&edited),
+            [("brightness".to_string(), 0x10)]
+        );
+        let edited = edited.replace(
+            r#"<caps add="(vcp(10))"/>"#,
+            r#"<caps add="(vcp(10 1C))"/>"#,
+        );
         let edited_document = Document::parse(&edited).unwrap();
         let controls = edited_document
             .descendants()
@@ -460,7 +601,7 @@ mod tests {
             .filter(|node| node.is_text())
             .all(|node| node.text().unwrap().trim().is_empty()));
         assert_eq!(
-            active_controls(&edited),
+            enabled_controls(&edited),
             [("brightness".to_string(), 0x10), ("hue".to_string(), 0x1c)]
         );
     }
@@ -472,7 +613,7 @@ mod tests {
         let document = Document::parse(&xml).unwrap();
         let caps = document
             .descendants()
-            .find(|node| node.has_tag_name("caps"))
+            .find(|node| node.has_tag_name("caps") && node.attribute("add").is_some())
             .unwrap();
         let caps = Caps::parse(caps.attribute("add").unwrap()).unwrap();
         assert_eq!(caps.vcp_codes().collect::<Vec<_>>(), [0x10, 0x12]);
@@ -535,13 +676,29 @@ mod tests {
     }
 
     #[test]
-    fn empty_scan_still_generates_a_loadable_document() {
-        let xml = generate(&scan("", &[]), OPTIONS).unwrap();
-        let document = Document::parse(&xml).unwrap();
-        assert!(document
-            .root_element()
-            .children()
-            .any(|node| node.has_tag_name("controls")));
+    fn capabilities_without_readings_preserve_observations_but_enable_nothing() {
+        let xml = generate(&scan("(vcp(10))", &[]), OPTIONS).unwrap();
+        assert!(xml.contains("Raw capabilities bytes (hex): 287663702831302929"));
+        assert!(xml.contains("VCP 0x10: advertised, but no successful read"));
+        assert!(active_controls(&xml).is_empty());
+        assert!(!Document::parse(&xml)
+            .unwrap()
+            .descendants()
+            .any(|n| n.has_tag_name("caps") && n.has_attribute("add")));
+    }
+
+    #[test]
+    fn malformed_bytes_alone_are_preserved_but_empty_scans_fail() {
+        let mut scan = scan("", &[]);
+        assert!(generate(&scan, OPTIONS).is_err());
+        scan.raw_caps = None;
+        assert!(generate(&scan, OPTIONS).is_err());
+        scan.raw_caps = Some(vec![0xff]);
+        scan.caps_error = Some("not UTF-8".into());
+        let xml = generate(&scan, OPTIONS).unwrap();
+        assert!(xml.contains("Raw capabilities bytes (hex): FF"));
+        assert!(xml.contains("Capabilities not UTF-8"));
+        assert!(active_controls(&xml).is_empty());
     }
 
     #[test]
