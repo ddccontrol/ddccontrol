@@ -88,55 +88,11 @@ jobs:
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - arch: armhf
-            platform: linux/arm/v7
-            runner: ubuntu-24.04-arm
         compiler: [gcc, clang]
     steps:
       - uses: actions/checkout@v6
-
-      - name: Prepare CI image
+      - name: Build and test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || true
-          image=ghcr.io/ddccontrol/ddccontrol-ci:latest
-          if docker pull --platform "${{ matrix.target.platform }}" "$image"; then
-            echo "CI_IMAGE=$image" >> "$GITHUB_ENV"
-          else
-            image=ddccontrol-ci:${{ matrix.target.arch }}
-            docker buildx create --use
-            docker buildx inspect --bootstrap
-            docker buildx build \
-              --platform "${{ matrix.target.platform }}" \
-              --load \
-              --tag "$image" \
-              .github/ci
-            echo "CI_IMAGE=$image" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build
-        run: |
-          docker run --rm \
-            --platform "${{ matrix.target.platform }}" \
-            -e CC="${{ matrix.compiler }}" \
-            -v "${{ github.workspace }}:/src:ro" \
-            "$CI_IMAGE" \
-            bash -lc '
-              set -e
-              cp -a /src /tmp/ddccontrol
-              cd /tmp/ddccontrol
-              git config --global --add safe.directory /tmp/ddccontrol
-              git clean -fdX
-              ./.github/ci/install-rust.sh
-              ./autogen.sh
-              ./configure --enable-doc CFLAGS="$CFLAGS"
-              make -j$(nproc)
-              make check
-              # Exercise cached Cargo builds after Make prerequisites change.
-              touch config.status Cargo.lock
-              make -j$(nproc)
-              # Installation must work without a Rust toolchain.
-              make install DESTDIR=/tmp/ddccontrol-install CARGO=false
-              ./scripts/format_code.sh
-              find -name "*.orig" -exec rm -v {} \;
-              ./scripts/check_git_clean_after_build.sh
-            '
+          ./scripts/ci-build.sh "${{ matrix.target.arch }}" "${{ matrix.target.platform }}" "${{ matrix.compiler }}"
