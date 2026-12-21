@@ -238,10 +238,12 @@ Build and packaging status
   Debian-packaged Rust dependencies resolved offline. The package builder
   regenerates Cargo.lock only in its temporary build tree. See
   `doc/releasing-packages.md` for the packaging and publication contract.
-- The normal CI matrix builds with GCC and Clang on `amd64`, `arm64`, and
-  `armhf`. A separate push/manual workflow builds under QEMU for `ppc64el`,
-  `riscv64`, and `s390x`. Both now use root-level `make check`, including the
-  library and daemon suites.
+- Normal CI builds with GCC and Clang on `amd64` and `arm64`. The ARM32
+  workflow runs the same checks on `armhf` under QEMU every Monday at
+  04:23 UTC and on manual dispatch. Debian Ports builds under QEMU for
+  `ppc64el`, `riscv64`, and `s390x` on pushes to master and manual dispatch.
+  All three workflows run root-level `make check`, including the library and
+  daemon suites.
 - Dedicated Rust CI jobs test 1.77.0, 1.85.0, and stable, with and without gettext,
   and build the release static library with all features. The stable job runs
   `cargo fmt --all -- --check` and

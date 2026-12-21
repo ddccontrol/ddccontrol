@@ -1,0 +1,32 @@
+name: ARM32 (armhf)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Monday morning, after Sunday's CI image refresh.
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    name: build (armhf, ${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up QEMU for 32-bit ARM
+        uses: docker/setup-qemu-action@v4
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.1
+          platforms: arm
+      - name: Build and test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/ci-build.sh armhf linux/arm/v7 "${{ matrix.compiler }}"
