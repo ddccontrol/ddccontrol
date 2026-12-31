@@ -58,7 +58,22 @@ cp "$work/rpmbuild/RPMS/noarch"/*.rpm "$work/packages/rpm/fedora/44/x86_64/"
     source "$script_dir/sign-packages.sh"
     sign_rpm "$work/packages/rpm/fedora/44/x86_64/ddccontrol-repo-test-2.0.0-1.noarch.rpm"
 )
-"$script_dir/create-repositories.sh" "$work/packages" "$work/site" https://example.invalid/ddccontrol
+
+# Reproduce the base URL returned by configure-pages during publication.
+"$script_dir/create-repositories.sh" "$work/packages" "$work/site" http://ddccontrol.github.io/ddccontrol/
+expected=https://ddccontrol.github.io/ddccontrol
+grep -Fxq "baseurl=$expected/rpm/fedora/\$releasever/\$basearch" "$work/site/ddccontrol.repo"
+grep -Fxq "gpgkey=$expected/ddccontrol.asc" "$work/site/ddccontrol.repo"
+
+# Custom domains still require HTTPS.
+"$script_dir/create-repositories.sh" "$work/packages" "$work/custom" https://example.invalid/ddccontrol
+grep -Fxq 'gpgkey=https://example.invalid/ddccontrol/ddccontrol.asc' "$work/custom/ddccontrol.repo"
+if "$script_dir/create-repositories.sh" "$work/packages" "$work/invalid" \
+    http://ddccontrol.github.io.example.invalid/ddccontrol 2>"$work/invalid.log"; then
+    echo 'Accepted HTTP outside GitHub Pages' >&2
+    exit 1
+fi
+grep -q 'Invalid repository base URL' "$work/invalid.log"
 
 mkdir -p "$work/apt/lists/partial" "$work/apt/cache/archives/partial"
 printf 'deb [signed-by=%s] file:%s trixie main\n' \
