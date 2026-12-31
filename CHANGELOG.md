@@ -3,6 +3,23 @@
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [3.5.0](https://github.com/ddccontrol/ddccontrol/compare/3.4.1...3.5.0) (2026-12-22)
+
+
+### Features
+
+* **scanmonitor:** preserve complete scan observations ([#355](https://github.com/ddccontrol/ddccontrol/issues/355)) ([e84a239](https://github.com/ddccontrol/ddccontrol/commit/e84a2399ba6f9a0a0795be06eb7b071938be9048))
+
+
+### Bug Fixes
+
+* **gddccontrol:** retry failed control reads ([#357](https://github.com/ddccontrol/ddccontrol/issues/357)) ([cad509e](https://github.com/ddccontrol/ddccontrol/commit/cad509eab70461cd22fc78153fc1d38a302846cc))
+
+
+### Documentation
+
+* survey distribution package versions ([#350](https://github.com/ddccontrol/ddccontrol/issues/350)) ([9831696](https://github.com/ddccontrol/ddccontrol/commit/98316968e36b84fd3be5fc119cce865e39a706a0))
+
 ## [3.4.1](https://github.com/ddccontrol/ddccontrol/compare/3.4.0...3.4.1) (2026-10-26)
 
 
