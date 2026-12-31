@@ -5,7 +5,15 @@ set -euo pipefail
 packages=$(realpath "$1")
 site=$(realpath -m "$2")
 base_url=${3%/}
-[[ $base_url =~ ^https://[a-zA-Z0-9./_-]+$ ]]
+# configure-pages can report HTTP for github.io sites. Always publish HTTPS
+# links for both the Fedora repository and its signing key.
+if [[ $base_url =~ ^http://[a-zA-Z0-9-]+\.github\.io(/|$) ]]; then
+    base_url="https://${base_url#http://}"
+fi
+if [[ ! $base_url =~ ^https://[a-zA-Z0-9./_-]+$ ]]; then
+    echo 'Invalid repository base URL. Expected HTTPS or a github.io Pages URL.' >&2
+    exit 1
+fi
 test ! -e "$site"
 mkdir -p "$site"
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
